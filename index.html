@@ -924,11 +924,12 @@ async function runRecon(unit){
   }else if(F.drr){ drrs=[{sub:unit,vals:F.drr.vals}]; }
 
   if(drrs){
-    const v={net:0,food:0,bev:0,sc:0,pb1:0,hasFood:false,hasBev:false};
+    const v={net:0,food:0,bev:0,oth:0,sc:0,pb1:0,hasFood:false,hasBev:false,hasOth:false};
     drrs.forEach(function(d){
       v.net+=d.vals.net||0;v.sc+=d.vals.sc||0;v.pb1+=d.vals.pb1||0;
       if(d.vals.food!=null){v.food+=d.vals.food;v.hasFood=true;}
       if(d.vals.bev!=null){v.bev+=d.vals.bev;v.hasBev=true;}
+      if(d.vals.oth!=null){v.oth+=d.vals.oth;v.hasOth=true;}
     });
     const revAcc=Object.keys(tb).filter(function(c){return c.charAt(0)==='4';});
     /* net movement: Cr - Dr, krn allowance/discount = debit di 4xxx (contra revenue) */
@@ -944,23 +945,38 @@ async function runRecon(unit){
       const r=(S.state.refia||[]).find(function(x){return x.unit===outlet&&String(x.desc||'').toUpperCase().indexOf(kw)>=0;});
       return (r&&tb[r.coa])?r.coa:null;
     }
-    [['FOOD','FOOD'],['BEV','BEVERAGE']].forEach(function(p){
+    /* semua COA Ref_COA_IA unit ini yg desc-nya mengandung kw (termasuk baris ALLOWANCE) */
+    function refCoasAll(kw){
+      const o={};
+      (S.state.refia||[]).forEach(function(x){
+        if(x.unit!==unit)return;
+        const d=String(x.desc||'').toUpperCase();
+        if(d.indexOf(kw)>=0&&tb[x.coa]&&String(x.coa).charAt(0)==='4')o[x.coa]=1;
+      });
+      return Object.keys(o);
+    }
+    const FLD={FOOD:'food',BEV:'bev',OTH:'oth'},HAS={FOOD:'hasFood',BEV:'hasBev',OTH:'hasOth'};
+    [['FOOD','FOOD'],['BEV','BEVERAGE'],['OTH','OTHER']].forEach(function(p){
       const k=p[0],kw=p[1];
-      if(!(k==='FOOD'?v.hasFood:v.hasBev))return;
+      if(!v[HAS[k]])return;
       // per outlet bila Ref_COA_IA punya baris outlet tsb; kalau tidak lengkap → gabungan (name-match)
       const perOutlet=drrs.length>1&&drrs.every(function(d){return refCoa(d.sub,kw)!=null;});
       if(perOutlet){
         drrs.forEach(function(d){
           const coa=refCoa(d.sub,kw);
-          const dv=(k==='FOOD'?d.vals.food:d.vals.bev)||0;
+          const dv=d.vals[FLD[k]]||0;
           const tbv=revNet(coa),vr=dv-tbv;
           if(Math.abs(vr)>TOL)ia1bad++;
           ia1lines.push({key:k+'_'+d.sub,name:kw+' '+d.sub+' (DRR) vs '+coa+' ('+tb[coa].name+')',aging:dv,tb:tbv,varr:vr,flag:Math.abs(vr)<=TOL?'OK':'SELISIH'});
         });
         return;
       }
-      const dv=(k==='FOOD'?v.food:v.bev);
-      const accs=revAcc.filter(function(c){return tb[c].name.toUpperCase().indexOf(kw)>=0;});
+      const dv=v[FLD[k]];
+      /* union: nama akun TB + Ref_COA_IA (aditif, tidak bisa menghilangkan akun) */
+      const aset={};
+      revAcc.forEach(function(c){if(tb[c].name.toUpperCase().indexOf(kw)>=0)aset[c]=1;});
+      refCoasAll(kw).forEach(function(c){aset[c]=1;});
+      const accs=Object.keys(aset).sort();
       if(!accs.length){ia1lines.push({key:k,name:kw+' (DRR) — akun TB tidak ditemukan',aging:dv,tb:'',varr:'',flag:'AKUN TIDAK DITEMUKAN'});ia1bad++;return;}
       const tbv=accs.reduce(function(sm,c){return sm+revNet(c);},0);
       const vr=dv-tbv;
