@@ -554,8 +554,21 @@ function statusCtl(u,taskId,st,needN,strictN){
   }
   return h;
 }
+/* panggil server dan anggap berhasil HANYA jika server menjawab ok:true.
+   Gagal (ditolak server, periode closed, koneksi putus) -> toast pesan gagal, return null. */
+async function apiOk(body,label){
+  let r;
+  try{ r=await api(body); }
+  catch(e){
+    if(e.message==='AUTH'||e.message==='MUST_CHANGE')return null; // sudah ditangani api()
+    toast(label+' GAGAL: tidak bisa terhubung ke server. Coba lagi.');return null;
+  }
+  if(!r||!r.ok){ toast(label+' GAGAL'+(r&&r.err?': '+r.err:'')+'. Status belum berubah.'); return null; }
+  return r;
+}
 async function approveTask(u,taskId){
-  await api({action:'bkApprove',period:sel(),unit:u,taskId:taskId});
+  const r=await apiOk({action:'bkApprove',period:sel(),unit:u,taskId:taskId},'Approve');
+  if(!r)return;
   toast('Approved');loadState();
 }
 async function setTaskStatus(u,taskId,st){
@@ -563,8 +576,9 @@ async function setTaskStatus(u,taskId,st){
   if(st==='DONE'&&openVariance(u,taskId)){toast('Masih ada selisih — task ini wajib nol');return;}
   if(st==='DONE'&&taskId==='IA-3'){const v3=ia3Var(u);if(v3!=null&&Math.abs(v3)>TOL){toast('Input omset belum cocok dengan saldo TB 1110-10999');return;}}
   const L=logOf(u,taskId);
-  await api({action:'updateTask',period:sel(),unit:u,taskId:taskId,status:st,note:L?L[6]:''});
-  toast(taskId+' &rarr; '+st.replace('_',' '));await loadState();
+  const r=await apiOk({action:'updateTask',period:sel(),unit:u,taskId:taskId,status:st,note:L?L[6]:''},'Ubah status '+taskId);
+  if(!r)return;
+  toast(taskId+' \u2192 '+st.replace('_',' '));await loadState();
 }
 async function saveNotes(u,taskId){
   const box=document.getElementById('ts_'+u+'_'+taskId);
@@ -1093,13 +1107,15 @@ async function saveAR4(u){
   if(tgt!=null&&Math.abs(tot-tgt)>TOL){
     if(!confirm('Total alokasi '+fmt(tot)+' != target '+fmt(tgt)+'. Tetap kirim?'))return;
   }
-  const r=await api({action:'noteDetailBatch',period:period,unit:u,items:items});
-  if(!r.ok){toast('Gagal: '+(r.err||''));return;}
-  await api({action:'updateTask',period:period,unit:u,taskId:'AR-4',status:'WAITING_BK'});
+  const r=await apiOk({action:'noteDetailBatch',period:period,unit:u,items:items},'Simpan alokasi');
+  if(!r)return;
+  const r2=await apiOk({action:'updateTask',period:period,unit:u,taskId:'AR-4',status:'WAITING_BK'},'Kirim ke BK');
+  if(!r2){loadState();return;} // alokasi tersimpan, tapi status belum WAITING BK
   toast('Terkirim ke BK');loadState();
 }
 async function approveAR4(u){
-  await api({action:'bkApprove',period:sel(),unit:u});
+  const r=await apiOk({action:'bkApprove',period:sel(),unit:u},'Approve AR-4');
+  if(!r)return;
   toast('CLEARED');loadState();
 }
 
