@@ -885,10 +885,13 @@ async function runRecon(unit){
     const totVar=totAging-totTb;
     const ar1lines=[{key:'TOTAL',name:'TOTAL Aging vs TOTAL TB AR (termasuk AR CC Clearance)',aging:totAging,tb:totTb,varr:totVar,flag:Math.abs(totVar)<=TOL?'OK':'SELISIH'}];
     Object.values(byCoa).forEach(function(x){
-      const tbv=tb[x.coa]?tb[x.coa].end:null;
+      /* akun tanpa transaksi (mis. AR clearance yang sudah clear) tidak tercetak di TB:
+         kalau saldo aging-nya juga 0, anggap TB = 0 (cocok), bukan temuan */
+      const noTbZero=!tb[x.coa]&&Math.abs(x.aging)<=TOL;
+      const tbv=tb[x.coa]?tb[x.coa].end:(noTbZero?0:null);
       const varr=tbv==null?null:x.aging-tbv;
       const m2=map.find(function(mm){return mm.coa===x.coa;});
-      const lbl=(tb[x.coa]?tb[x.coa].name:(m2&&m2.desc)||x.coa);
+      const lbl=(tb[x.coa]?tb[x.coa].name:(m2&&m2.desc)||x.coa)+(noTbZero?' (tidak ada di TB, saldo 0)':'');
       ar1lines.push({key:x.coa,name:(lbl+' · Aging: '+x.names.join(', ')).slice(0,110),aging:x.aging,tb:tbv==null?'':tbv,varr:varr==null?'':varr,
         flag:tbv==null?'AKUN TIDAK ADA DI TB':(Math.abs(varr)<=TOL?'OK':'SELISIH')});
     });
