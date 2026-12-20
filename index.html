@@ -984,7 +984,8 @@ async function runRecon(unit){
         const pe=periodEnd();
         g.bills.forEach(function(b){
           const age=Math.floor((pe-b.dt)/86400000);
-          if(age>thr)exc.push({key:g.no+'|'+b.billNo,name:g.name+' · '+b.cust+' · '+b.date+' · #'+b.billNo,aging:b.ending,age:age});
+          /* sisa pembulatan (|nilai| <= TOL, mis. 0,01) bukan outstanding: jangan wajibkan catatan */
+          if(age>thr&&Math.abs(b.ending)>TOL)exc.push({key:g.no+'|'+b.billNo,name:g.name+' · '+b.cust+' · '+b.date+' · #'+b.billNo,aging:b.ending,age:age});
         });
       }
     });
@@ -1109,7 +1110,11 @@ async function runRecon(unit){
       revAcc.forEach(function(c){if(tb[c].name.toUpperCase().indexOf(kw)>=0)aset[c]=1;});
       refCoasAll(kw).forEach(function(c){aset[c]=1;});
       const accs=Object.keys(aset).sort();
-      if(!accs.length){ia1lines.push({key:k,name:kw+' (DRR) — akun TB tidak ditemukan',aging:dv,tb:'',varr:'',flag:'AKUN TIDAK DITEMUKAN'});ia1bad++;return;}
+      if(!accs.length){
+        /* DRR bernilai 0 dan akun tidak ada di TB (tidak pernah ada transaksi): anggap cocok */
+        if(Math.abs(Number(dv)||0)<=TOL){ia1lines.push({key:k,name:kw+' (DRR) — tidak ada di TB, nilai 0',aging:dv||0,tb:0,varr:dv||0,flag:'OK'});return;}
+        ia1lines.push({key:k,name:kw+' (DRR) — akun TB tidak ditemukan',aging:dv,tb:'',varr:'',flag:'AKUN TIDAK DITEMUKAN'});ia1bad++;return;
+      }
       const tbv=accs.reduce(function(sm,c){return sm+revNet(c);},0);
       const vr=dv-tbv;
       if(Math.abs(vr)>TOL)ia1bad++;
