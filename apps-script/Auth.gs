@@ -9,6 +9,7 @@
  *  - Akun dikunci 15 menit setelah 5 kali salah password.
  *  - Sesi biasa 8 jam; "Ingat saya" 30 hari. Token disimpan di sheet sebagai hash, bisa dicabut.
  *  - Peran dicek di server: tutup/buka periode & hapus data hanya ADMIN; approve hanya BK/ADMIN.
+ *  - Satu user boleh punya lebih dari satu role, dipisah koma di kolom role (misal AR,BK).
  *  - Daftar nama user tidak lagi bisa diambil tanpa login (action 'users' ditolak).
  *  - User dengan password sementara wajib ganti password saat pertama masuk.
  *
@@ -55,9 +56,24 @@ function authHandle(body) {
 function authGuard(body) {
   var user = authCheck_(body && body.token);
   if (user.mustChange) throw new Error('MUST_CHANGE');
-  var roles = AUTH.ACTION_ROLES[body.action];
-  if (roles && roles.indexOf(user.role) < 0) throw new Error('FORBIDDEN');
-  return { username: user.username, name: user.name, role: user.role };
+  var mine = authRoles_(user.role);
+  var allowed = AUTH.ACTION_ROLES[body.action];
+  var role = user.role;
+  if (allowed) {
+    var hit = allowed.filter(function (r) { return mine.indexOf(r) >= 0; });
+    if (!hit.length) throw new Error('FORBIDDEN');
+    role = hit[0]; // Code.gs lama memeriksa user.role === 'ADMIN' / 'BK', jadi kirim role yang cocok
+  }
+  return { username: user.username, name: user.name, role: role, roles: mine };
+}
+
+/** Role boleh lebih dari satu, dipisah koma: "AR,BK" -> ['AR','BK']. */
+function authRoles_(v) {
+  var out = [];
+  String(v || '').toUpperCase().split(/[,;\s]+/).forEach(function (r) {
+    if (r && out.indexOf(r) < 0) out.push(r);
+  });
+  return out;
 }
 
 function authJson_(obj) {
@@ -293,7 +309,7 @@ function authFindUser_(username) {
     var u = {};
     AUTH_USER_HEADERS.forEach(function (h) { u[h] = col[h] ? v[i][col[h] - 1] : ''; });
     u.username = String(u.username).trim();
-    u.role = String(u.role).trim().toUpperCase();
+    u.role = authRoles_(u.role).join(',');
     u.active = u.active === true || String(u.active).toUpperCase() === 'TRUE';
     u.must_change = u.must_change === true || String(u.must_change).toUpperCase() === 'TRUE';
     return { sheet: sh, row: i + 1, col: col, u: u };

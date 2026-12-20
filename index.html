@@ -196,6 +196,9 @@ const API = 'https://script.google.com/macros/s/AKfycbzWxgWtwJgBDbGZMfMTqqVcAhGb
 const BANKS = ['BCA','BRI','BNI','MANDIRI','BSI','BTN','PANIN','CIMB'];
 const DRR_SUB = { PATIO: ['PATIO','PATB'] }; // unit dgn >1 DRR (outlet)
 const TOL = 1;
+// Role bisa lebih dari satu, dipisah koma (misal "AR,BK")
+function myRoles(){return String(S.role||'').toUpperCase().split(/[,;\s]+/).filter(Boolean);}
+function hasRole(...rs){const m=myRoles();return rs.some(r=>m.includes(r));}
 let S = { token:null, name:null, role:null, state:null, section:'AR', files:{}, openUnits:{}, hydrated:{}, lastPeriod:null };
 function RO(){ return S.state && S.state.periodStatus==='CLOSED'; }
 function sel(){ return document.getElementById('selPeriod').value; }
@@ -353,8 +356,8 @@ function logout(){
 function enterApp(){
   document.getElementById('login').classList.add('hidden');
   document.getElementById('shell').classList.remove('hidden');
-  document.getElementById('whoami').textContent=S.name+' ('+S.role+')';
-  if(S.role==='ADMIN')document.getElementById('btnClose').classList.remove('hidden');
+  document.getElementById('whoami').textContent=S.name+' ('+myRoles().join(', ')+')';
+  if(hasRole('ADMIN'))document.getElementById('btnClose').classList.remove('hidden');
   fillPeriods(); loadState();
 }
 function fillPeriods(){
@@ -392,7 +395,7 @@ function mergePeriods(){
 }
 function updateCloseBtn(){
   const b=document.getElementById('btnClose');
-  if(S.role!=='ADMIN')return;
+  if(!hasRole('ADMIN'))return;
   b.textContent=RO()?'Buka Kembali Periode':'Tutup Periode';
   b.onclick=RO()?doReopenPeriod:doClosePeriod;
 }
@@ -409,7 +412,7 @@ const SECLBL={AR:'Account Receivable',IA:'Income Audit',STATUS:'Status'};
 const SECDOT={AR:'#4C7BE0',IA:'#C9A227',STATUS:'#2E7D52'};
 function renderChips(){
   const secs=[...new Set(S.state.master.map(t=>t[1]))];
-  if(S.role==='ADMIN')secs.push('STATUS');
+  if(hasRole('ADMIN'))secs.push('STATUS');
   document.getElementById('secNav').innerHTML=secs.map(s=>
     '<button class="nav-item '+(s===S.section?'active':'')+'" onclick="S.section=\''+s+'\';renderChips();renderMatrix();toggleSb(false)">'+
     '<span class="ndot" style="background:'+(SECDOT[s]||'#888')+'"></span>'+(SECLBL[s]||s)+'</button>').join('');
@@ -500,9 +503,9 @@ function preUp(inp,kind,u){
 function unitBody(u){
   const ts=tasks();
   // upload mengikuti SECTION aktif (dan role): AR = TB+Aging+ADV, IA = TB+DRR
-  const showAging=(S.section==='AR')&&(S.role!=='IA');
-  const showAdv=(S.section==='AR')&&(S.role!=='IA');
-  const showDrr=(S.section==='IA')&&(S.role!=='AR');
+  const showAging=(S.section==='AR')&&myRoles().some(r=>r!=='IA');
+  const showAdv=(S.section==='AR')&&myRoles().some(r=>r!=='IA');
+  const showDrr=(S.section==='IA')&&myRoles().some(r=>r!=='AR');
   if(RO()){
     let h='<div class="mSub" style="margin-top:8px">'+sel()+' · <b style="color:var(--none)">PERIODE DITUTUP</b> — read-only. ADMIN dapat membuka kembali dari sidebar.</div>';
     ts.forEach(function(t){h+=taskSection(u,t);});
@@ -660,7 +663,7 @@ function statusCtl(u,taskId,st,needN,strictN){
   else if(needN)h+='<div class="mini" style="color:var(--none);margin-bottom:6px">&#9888; '+needN+' item berflag belum ada catatan — '+(bkFlow?'Kirim ke BK':'DONE')+' terkunci.</div>';
   if(bkFlow&&st==='WAITING_BK'){
     h+='<div class="mini" style="margin-bottom:6px">Menunggu approval BK atas catatan outstanding.</div>';
-    if(S.role==='BK'||S.role==='ADMIN')h+='<div style="margin-bottom:8px"><button class="mBtn" onclick="approveTask(\''+u+'\',\''+taskId+'\')">Approve — DONE</button></div>';
+    if(hasRole('BK','ADMIN'))h+='<div style="margin-bottom:8px"><button class="mBtn" onclick="approveTask(\''+u+'\',\''+taskId+'\')">Approve — DONE</button></div>';
   }
   return h;
 }
@@ -1146,7 +1149,7 @@ async function runRecon(unit){
 /* ============ AR-4 ============ */
 function ar4Body(u,st){
   const det=detOf(u,'AR-4');
-  const canEdit=(S.role==='AR'||S.role==='ADMIN')&&st!=='CLEARED'&&!RO();
+  const canEdit=hasRole('AR','ADMIN')&&st!=='CLEARED'&&!RO();
   /* target = total semua akun AR Clearance (1111-1888x + mapping Tender_No>=3000) */
   const accs=S.files[u]&&S.files[u].tb?S.files[u].tb.accounts:null;
   let tbAcc=null,clrDet=[];
@@ -1171,7 +1174,7 @@ function ar4Body(u,st){
   if(canEdit)h+='<div style="margin-top:10px"><button class="mBtn" onclick="saveAR4(\''+u+'\')">Simpan Alokasi &rarr; Kirim ke BK</button></div>';
   if(st==='WAITING_BK'){
     h+='<div class="mini" style="margin-top:10px">Menunggu approval BK.</div>';
-    if(S.role==='BK'||S.role==='ADMIN')h+='<div style="margin-top:8px"><button class="mBtn" onclick="approveAR4(\''+u+'\')">OK — Cleared</button></div>';
+    if(hasRole('BK','ADMIN'))h+='<div style="margin-top:8px"><button class="mBtn" onclick="approveAR4(\''+u+'\')">OK — Cleared</button></div>';
   }
   if(st==='CLEARED')h+='<div class="mini" style="margin-top:10px;color:var(--ok)"><b>CLEARED oleh BK.</b></div>';
   return h;

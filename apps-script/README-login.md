@@ -40,7 +40,7 @@ Di `Auth_Users`, satu baris per orang:
 |---|---|
 | username | huruf kecil tanpa spasi, misal `rini` |
 | display_name | persis nama yang dulu muncul di dropdown, supaya riwayat log tetap nyambung |
-| role | `ADMIN`, `BK`, `AR` atau `IA` |
+| role | `ADMIN`, `BK`, `AR` atau `IA`. Boleh lebih dari satu, dipisah koma, misal `AR,BK` |
 | active | `TRUE` |
 | new_password | password sementara, minimal 8 karakter |
 
