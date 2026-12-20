@@ -24,8 +24,11 @@
   .login-card p{color:var(--muted);font-size:13px;margin-bottom:20px}
   .login-card label{display:block;font-size:12px;font-weight:600;margin-bottom:6px}
   .login-card select,.login-card input{width:100%;padding:11px;border:1px solid var(--line);border-radius:8px;font-size:14px;margin-bottom:12px;background:#fff}
-  .login-card input{font-size:18px;letter-spacing:4px;text-align:center}
+  .login-card input{font-size:16px}
+  .login-card .lgRem{display:flex;align-items:center;gap:8px;font-weight:400;font-size:13px;margin:2px 0 14px;cursor:pointer}
+  .login-card .lgRem input{width:auto;margin:0}
   .login-card button{width:100%;margin-top:4px;padding:12px;background:var(--navy);color:#fff;border:none;border-radius:8px;font-weight:600;font-size:14px}
+  .login-card .pwGhost{background:#F2F1EF;color:var(--ink);border:1px solid var(--line)}
   .login-err{color:var(--none);font-size:13px;margin-top:12px;min-height:18px;text-align:center}
 
   header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);z-index:30}
@@ -130,16 +133,35 @@
 <body>
 
 <div id="login">
-  <div class="login-card">
+  <div class="login-card" id="lgCard">
     <h1>Closing Checklist</h1>
     <p>Income Audit & Account Receivable</p>
-    <label>Nama</label>
-    <select id="lgName"><option value="">— pilih nama —</option></select>
-    <label>PIN</label>
-    <input id="lgPin" type="password" minlength="6" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')doLogin()">
-</input>
-    <button onclick="doLogin()">Masuk</button>
+    <form id="lgForm" onsubmit="event.preventDefault();doLogin()" autocomplete="on">
+      <label for="lgUser">Username</label>
+      <input id="lgUser" name="username" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+      <label for="lgPass">Password</label>
+      <input id="lgPass" name="password" type="password" autocomplete="current-password" required>
+      <label class="lgRem"><input id="lgRemember" type="checkbox"> Ingat saya (30 hari di perangkat ini)</label>
+      <button id="lgBtn" type="submit">Masuk</button>
+      <p class="muted" style="font-size:12px;margin:12px 0 0;text-align:center">Lupa password? Hubungi admin finance.</p>
+    </form>
     <div class="login-err" id="lgErr"></div>
+  </div>
+  <div class="login-card hidden" id="pwCard">
+    <h1>Ganti password</h1>
+    <p id="pwInfo">Password baru minimal 8 karakter.</p>
+    <form onsubmit="event.preventDefault();doChangePw()">
+      <input type="text" name="username" autocomplete="username" id="pwUser" class="hidden" tabindex="-1" aria-hidden="true">
+      <div id="pwOldWrap"><label for="pwOld">Password lama</label>
+      <input id="pwOld" type="password" autocomplete="current-password"></div>
+      <label for="pwNew">Password baru</label>
+      <input id="pwNew" type="password" autocomplete="new-password" required>
+      <label for="pwNew2">Ulangi password baru</label>
+      <input id="pwNew2" type="password" autocomplete="new-password" required>
+      <button id="pwBtn" type="submit">Simpan password</button>
+      <button id="pwCancel" type="button" class="pwGhost" onclick="closePwCard()">Batal</button>
+    </form>
+    <div class="login-err" id="pwErr"></div>
   </div>
 </div>
 
@@ -150,6 +172,7 @@
     <div class="sb-foot">
       Signed in as <b id="whoami" style="color:#fff">—</b>
       <button class="hidden" id="btnClose" onclick="doClosePeriod()">Tutup Periode</button>
+      <button onclick="showPwCard(false)">Ganti password</button>
       <button onclick="logout()">Keluar</button>
     </div>
   </aside>
@@ -173,6 +196,9 @@ const API = 'https://script.google.com/macros/s/AKfycbzWxgWtwJgBDbGZMfMTqqVcAhGb
 const BANKS = ['BCA','BRI','BNI','MANDIRI','BSI','BTN','PANIN','CIMB'];
 const DRR_SUB = { PATIO: ['PATIO','PATB'] }; // unit dgn >1 DRR (outlet)
 const TOL = 1;
+// Role bisa lebih dari satu, dipisah koma (misal "AR,BK")
+function myRoles(){return String(S.role||'').toUpperCase().split(/[,;\s]+/).filter(Boolean);}
+function hasRole(...rs){const m=myRoles();return rs.some(r=>m.includes(r));}
 let S = { token:null, name:null, role:null, state:null, section:'AR', files:{}, openUnits:{}, hydrated:{}, lastPeriod:null };
 function RO(){ return S.state && S.state.periodStatus==='CLOSED'; }
 function sel(){ return document.getElementById('selPeriod').value; }
@@ -182,6 +208,8 @@ async function api(body){
   const r = await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body)});
   const d = await r.json();
   if(!d.ok && d.err==='AUTH'){ logout(); throw new Error('AUTH'); }
+  if(!d.ok && d.err==='MUST_CHANGE'){ showPwCard(true); throw new Error('MUST_CHANGE'); }
+  if(!d.ok && d.err==='FORBIDDEN'){ toast('Akun Anda tidak punya akses untuk aksi ini'); }
   return d;
 }
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2400);}
@@ -220,31 +248,116 @@ function toggleSb(on){
 }
 function periodEnd(){ const p=document.getElementById('selPeriod').value.split('-').map(Number); return new Date(p[0],p[1],0); }
 
-async function initLogin(){
-  try{
-    const d = await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'users'})}).then(r=>r.json());
-    const sel=document.getElementById('lgName');
-    (d.users||[]).forEach(n=>{const o=document.createElement('option');o.value=o.textContent=n;sel.appendChild(o);});
-  }catch(e){ document.getElementById('lgErr').textContent='Tidak bisa terhubung ke server'; }
-  const saved=JSON.parse(localStorage.getItem('cc_auth')||'null');
-  if(saved){ S={...S,...saved}; enterApp(); }
+/* ===== LOGIN: username + password, sesi dicek di server (Auth.gs) =====
+   Ingat saya   -> token disimpan di localStorage, berlaku 30 hari.
+   Tanpa centang -> token di sessionStorage (hilang saat tab ditutup), berlaku 8 jam.
+   Masa berlaku tetap dicek server; di sini hanya agar layar login langsung muncul saat sudah lewat. */
+const AUTH_KEY='cc_auth';
+function readSavedAuth(){
+  const raw=localStorage.getItem(AUTH_KEY)||sessionStorage.getItem(AUTH_KEY);
+  let a=null; try{a=JSON.parse(raw||'null');}catch(e){a=null;}
+  if(!a||!a.token||!a.exp||Date.now()>=a.exp){clearSavedAuth();return null;}
+  return a;
+}
+function clearSavedAuth(){ localStorage.removeItem(AUTH_KEY); sessionStorage.removeItem(AUTH_KEY); }
+function initLogin(){
+  const saved=readSavedAuth();
+  if(saved){ S={...S,token:saved.token,name:saved.name,role:saved.role}; enterApp(); return; }
+  document.getElementById('lgUser').focus();
 }
 async function doLogin(){
-  const name=document.getElementById('lgName').value, pin=document.getElementById('lgPin').value;
-  if(!name||!pin){document.getElementById('lgErr').textContent='Pilih nama dan isi PIN';return;}
-if(pin.length<6){document.getElementById('lgErr').textContent='PIN minimal 6 karakter';return;}
-  const d=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'login',name:name,pin:pin})}).then(r=>r.json());
-  if(!d.ok){document.getElementById('lgErr').textContent='Nama atau PIN salah';return;}
+  const err=document.getElementById('lgErr'),btn=document.getElementById('lgBtn');
+  const username=document.getElementById('lgUser').value.trim(), password=document.getElementById('lgPass').value;
+  const remember=document.getElementById('lgRemember').checked;
+  if(!username||!password){err.textContent='Isi username dan password';return;}
+  err.textContent='';btn.disabled=true;btn.textContent='Memeriksa…';
+  let d;
+  try{
+    d=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'login',username:username,password:password,remember:remember})}).then(r=>r.json());
+  }catch(e){
+    err.textContent='Tidak bisa terhubung ke server. Cek koneksi lalu coba lagi.';
+    btn.disabled=false;btn.textContent='Masuk';return;
+  }
+  btn.disabled=false;btn.textContent='Masuk';
+  if(!d||!d.ok){
+    if(d&&d.err==='LOCKED')err.textContent='Terlalu banyak percobaan salah. Akun dikunci sementara, coba lagi '+(d.minutes||15)+' menit lagi.';
+    else err.textContent='Username atau password salah';
+    document.getElementById('lgPass').value='';
+    return;
+  }
+  const a={token:d.token,name:d.name,role:d.role,exp:Number(d.expiresAt)||0};
+  clearSavedAuth();
+  (remember?localStorage:sessionStorage).setItem(AUTH_KEY,JSON.stringify(a));
+  document.getElementById('lgPass').value='';
   S.token=d.token;S.name=d.name;S.role=d.role;
-  localStorage.setItem('cc_auth',JSON.stringify({token:d.token,name:d.name,role:d.role}));
+  if(d.mustChange){ PW_TEMP=password; showPwCard(true); return; }
   enterApp();
 }
-function logout(){ localStorage.removeItem('cc_auth'); location.reload(); }
+/* ===== Ganti password (wajib saat password sementara, atau dari menu) ===== */
+let PW_TEMP=null, PW_FORCED=false;
+function showPwCard(forced){
+  PW_FORCED=!!forced;
+  document.getElementById('login').classList.remove('hidden');
+  document.getElementById('lgCard').classList.add('hidden');
+  document.getElementById('pwCard').classList.remove('hidden');
+  document.getElementById('pwInfo').textContent=(forced?'Password Anda masih sementara. Buat password baru dulu. ':'')+'Password baru minimal 8 karakter.';
+  document.getElementById('pwUser').value=S.name||'';
+  document.getElementById('pwOldWrap').classList.toggle('hidden',!!PW_TEMP);
+  document.getElementById('pwOld').value=PW_TEMP||'';
+  document.getElementById('pwNew').value='';document.getElementById('pwNew2').value='';
+  document.getElementById('pwErr').textContent='';
+  document.getElementById('pwCancel').classList.toggle('hidden',PW_FORCED);
+  document.getElementById(PW_TEMP?'pwNew':'pwOld').focus();
+}
+function closePwCard(){
+  if(PW_FORCED)return;
+  document.getElementById('pwCard').classList.add('hidden');
+  document.getElementById('lgCard').classList.remove('hidden');
+  document.getElementById('login').classList.add('hidden');
+}
+async function doChangePw(){
+  const err=document.getElementById('pwErr'),btn=document.getElementById('pwBtn');
+  const oldPw=document.getElementById('pwOld').value,n1=document.getElementById('pwNew').value,n2=document.getElementById('pwNew2').value;
+  if(!oldPw){err.textContent='Isi password lama';return;}
+  if(n1.length<8){err.textContent='Password baru minimal 8 karakter';return;}
+  if(n1!==n2){err.textContent='Ulangan password baru tidak sama';return;}
+  if(n1===oldPw){err.textContent='Password baru harus beda dari yang lama';return;}
+  err.textContent='';btn.disabled=true;btn.textContent='Menyimpan…';
+  let d;
+  try{
+    d=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'changePassword',token:S.token,oldPassword:oldPw,newPassword:n1})}).then(r=>r.json());
+  }catch(e){ d={ok:false,err:'NET'}; }
+  btn.disabled=false;btn.textContent='Simpan password';
+  if(!d.ok){
+    if(d.err==='AUTH'){logout();return;}
+    err.textContent={OLD_WRONG:'Password lama salah',SHORT:'Password baru terlalu pendek',SAME:'Password baru harus beda dari yang lama',NET:'Tidak bisa terhubung ke server. Coba lagi.'}[d.err]||'Gagal menyimpan password';
+    return;
+  }
+  /* server mencabut semua sesi lama dan memberi token baru; simpan di tempat yang sama */
+  const remembered=!!localStorage.getItem(AUTH_KEY);
+  clearSavedAuth();
+  (remembered?localStorage:sessionStorage).setItem(AUTH_KEY,JSON.stringify({token:d.token,name:d.name,role:d.role,exp:Number(d.expiresAt)||0}));
+  S.token=d.token;S.name=d.name;S.role=d.role;
+  PW_TEMP=null;const wasForced=PW_FORCED;PW_FORCED=false;
+  document.getElementById('pwCard').classList.add('hidden');
+  document.getElementById('lgCard').classList.remove('hidden');
+  document.getElementById('login').classList.add('hidden');
+  toast('Password tersimpan');
+  if(wasForced)enterApp();
+}
+function logout(){
+  const t=S.token;
+  clearSavedAuth();
+  const done=function(){location.reload();};
+  if(!t){done();return;}
+  /* cabut token di server; jika gagal tetap keluar */
+  fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'logout',token:t})}).then(done,done);
+}
 function enterApp(){
   document.getElementById('login').classList.add('hidden');
   document.getElementById('shell').classList.remove('hidden');
-  document.getElementById('whoami').textContent=S.name+' ('+S.role+')';
-  if(S.role==='ADMIN')document.getElementById('btnClose').classList.remove('hidden');
+  document.getElementById('whoami').textContent=S.name+' ('+myRoles().join(', ')+')';
+  if(hasRole('ADMIN'))document.getElementById('btnClose').classList.remove('hidden');
   fillPeriods(); loadState();
 }
 function fillPeriods(){
@@ -282,7 +395,7 @@ function mergePeriods(){
 }
 function updateCloseBtn(){
   const b=document.getElementById('btnClose');
-  if(S.role!=='ADMIN')return;
+  if(!hasRole('ADMIN'))return;
   b.textContent=RO()?'Buka Kembali Periode':'Tutup Periode';
   b.onclick=RO()?doReopenPeriod:doClosePeriod;
 }
@@ -299,7 +412,7 @@ const SECLBL={AR:'Account Receivable',IA:'Income Audit',STATUS:'Status'};
 const SECDOT={AR:'#4C7BE0',IA:'#C9A227',STATUS:'#2E7D52'};
 function renderChips(){
   const secs=[...new Set(S.state.master.map(t=>t[1]))];
-  if(S.role==='ADMIN')secs.push('STATUS');
+  if(hasRole('ADMIN'))secs.push('STATUS');
   document.getElementById('secNav').innerHTML=secs.map(s=>
     '<button class="nav-item '+(s===S.section?'active':'')+'" onclick="S.section=\''+s+'\';renderChips();renderMatrix();toggleSb(false)">'+
     '<span class="ndot" style="background:'+(SECDOT[s]||'#888')+'"></span>'+(SECLBL[s]||s)+'</button>').join('');
@@ -390,9 +503,9 @@ function preUp(inp,kind,u){
 function unitBody(u){
   const ts=tasks();
   // upload mengikuti SECTION aktif (dan role): AR = TB+Aging+ADV, IA = TB+DRR
-  const showAging=(S.section==='AR')&&(S.role!=='IA');
-  const showAdv=(S.section==='AR')&&(S.role!=='IA');
-  const showDrr=(S.section==='IA')&&(S.role!=='AR');
+  const showAging=(S.section==='AR')&&myRoles().some(r=>r!=='IA');
+  const showAdv=(S.section==='AR')&&myRoles().some(r=>r!=='IA');
+  const showDrr=(S.section==='IA')&&myRoles().some(r=>r!=='AR');
   if(RO()){
     let h='<div class="mSub" style="margin-top:8px">'+sel()+' · <b style="color:var(--none)">PERIODE DITUTUP</b> — read-only. ADMIN dapat membuka kembali dari sidebar.</div>';
     ts.forEach(function(t){h+=taskSection(u,t);});
@@ -550,7 +663,7 @@ function statusCtl(u,taskId,st,needN,strictN){
   else if(needN)h+='<div class="mini" style="color:var(--none);margin-bottom:6px">&#9888; '+needN+' item berflag belum ada catatan — '+(bkFlow?'Kirim ke BK':'DONE')+' terkunci.</div>';
   if(bkFlow&&st==='WAITING_BK'){
     h+='<div class="mini" style="margin-bottom:6px">Menunggu approval BK atas catatan outstanding.</div>';
-    if(S.role==='BK'||S.role==='ADMIN')h+='<div style="margin-bottom:8px"><button class="mBtn" onclick="approveTask(\''+u+'\',\''+taskId+'\')">Approve — DONE</button></div>';
+    if(hasRole('BK','ADMIN'))h+='<div style="margin-bottom:8px"><button class="mBtn" onclick="approveTask(\''+u+'\',\''+taskId+'\')">Approve — DONE</button></div>';
   }
   return h;
 }
@@ -1053,7 +1166,7 @@ async function runRecon(unit){
 /* ============ AR-4 ============ */
 function ar4Body(u,st){
   const det=detOf(u,'AR-4');
-  const canEdit=(S.role==='AR'||S.role==='ADMIN')&&st!=='CLEARED'&&!RO();
+  const canEdit=hasRole('AR','ADMIN')&&st!=='CLEARED'&&!RO();
   /* target = total semua akun AR Clearance (1111-1888x + mapping Tender_No>=3000) */
   const accs=S.files[u]&&S.files[u].tb?S.files[u].tb.accounts:null;
   let tbAcc=null,clrDet=[];
@@ -1078,7 +1191,7 @@ function ar4Body(u,st){
   if(canEdit)h+='<div style="margin-top:10px"><button class="mBtn" onclick="saveAR4(\''+u+'\')">Simpan Alokasi &rarr; Kirim ke BK</button></div>';
   if(st==='WAITING_BK'){
     h+='<div class="mini" style="margin-top:10px">Menunggu approval BK.</div>';
-    if(S.role==='BK'||S.role==='ADMIN')h+='<div style="margin-top:8px"><button class="mBtn" onclick="approveAR4(\''+u+'\')">OK — Cleared</button></div>';
+    if(hasRole('BK','ADMIN'))h+='<div style="margin-top:8px"><button class="mBtn" onclick="approveAR4(\''+u+'\')">OK — Cleared</button></div>';
   }
   if(st==='CLEARED')h+='<div class="mini" style="margin-top:10px;color:var(--ok)"><b>CLEARED oleh BK.</b></div>';
   return h;
