@@ -533,6 +533,7 @@ function taskSection(u,t){
   if(taskId==='AR-4')inner=ar4Body(u,st);
   else if(taskId==='IA-3')inner=ia3Body(u,taskId,st,det,needs.length);
   else{
+    if(taskId==='AR-1')inner+=mapPanel(u,unmappedFromDetail(u,det));
     inner+=det.length?detTable(u,taskId,det):'<div class="mini">Belum ada detail tersimpan.</div>';
     inner+=statusCtl(u,taskId,st,needs.length,openVariance(u,taskId));
   }
@@ -1015,13 +1016,14 @@ async function runRecon(unit){
         aging:'',tb:A.end,varr:'',
         flag:Math.abs(A.end)<=TOL?'OK':'BELUM CLEAR'});
     });
-    unmapped.forEach(function(g){ar1lines.push({key:'T'+g.no,name:g.name+' (TENDER TIDAK TERDAFTAR DI MAPPING)',aging:g.total,tb:'',varr:'',flag:'TIDAK TERDAFTAR'});});
+    unmapped.forEach(function(g){ar1lines.push({key:'T'+g.no,name:g.name+' (BELUM DI-MAPPING)',aging:g.total,tb:'',varr:'',flag:'BELUM DI-MAPPING'});});
     const ar1bad=ar1lines.filter(function(l){return l.flag!=='OK';}).length;
     jobs.push({taskId:'AR-1',lines:ar1lines,result:ar1bad?'SELISIH':'BALANCE',
       variance:ar1lines.reduce(function(sm,l){return sm+(l.varr===''?0:Math.abs(l.varr));},0)});
     const ar2lines=exc.map(function(e){return {key:e.key,name:e.name,aging:e.aging,tb:'',varr:'',flag:'OUTSTANDING '+e.age+' HARI'};});
     jobs.push({taskId:'AR-2',lines:ar2lines,result:ar2lines.length?'SELISIH':'BALANCE',variance:ar2lines.length});
     html+='<div><b>Recon Aging vs TB:</b> '+ar1lines.length+' akun — '+(ar1bad?'<span class="badge bBAD">'+ar1bad+' selisih</span>':'<span class="badge bOK">BALANCE</span>')+'</div>';
+    if(unmapped.length)html+=mapPanel(unit,unmapped.map(function(g){return {no:g.no,name:g.name,total:g.total};}));
     html+='<div><b>Outstanding Aging:</b> '+(ar2lines.length?'<span class="badge bWARN">'+ar2lines.length+' item wajib catatan</span>':'<span class="badge bOK">bersih</span>')+'</div>';
   }
 
@@ -1161,6 +1163,59 @@ async function runRecon(unit){
   }catch(err){
     out.innerHTML=html+'<div class="mini" style="color:var(--none)">GAGAL menyimpan: '+esc(err.message)+' — coba lagi.</div>';
   }
+}
+
+/* ============ ARTIKEL PAYMENT BELUM DI-MAPPING ============ */
+/* tender di file Aging yang belum ada di Map_Tender_COA: tampil di sini dan bisa
+   ditambahkan ke sheet mapping oleh user yang login. Sesudah itu jalankan Recon lagi. */
+function unmappedFromDetail(u,det){
+  const map=S.state.map.filter(function(m){return m.unit===u;});
+  return det.filter(function(d){
+    return (d.flag==='BELUM DI-MAPPING'||d.flag==='TIDAK TERDAFTAR')&&/^T\d+$/.test(String(d.key));
+  }).map(function(d){
+    return {no:Number(String(d.key).slice(1)),name:String(d.name||'').replace(/\s*\((BELUM DI-MAPPING|TENDER TIDAK TERDAFTAR DI MAPPING)\)\s*$/,''),total:Number(d.aging)||0};
+  }).filter(function(x){return !map.some(function(m){return Number(m.no)===x.no;});});
+}
+function mapCoaOptions(u){
+  const o={};
+  S.state.map.forEach(function(m){if(m.unit===u&&m.coa)o[m.coa]=o[m.coa]||m.desc||'';});
+  const tb=(S.files[u]&&S.files[u].tb&&S.files[u].tb.accounts)||{};
+  Object.keys(tb).forEach(function(c){if(/^111[01]-/.test(c))o[c]=o[c]||tb[c].name||'';});
+  return Object.keys(o).sort().map(function(c){return {coa:c,desc:o[c]};});
+}
+function mapPanel(u,items){
+  if(!items||!items.length)return '';
+  S.mapPending=S.mapPending||{};S.mapPending[u]=items;
+  const opts=mapCoaOptions(u);
+  const optHtml='<option value="">pilih akun…</option>'+opts.map(function(x){return '<option value="'+esc(x.coa)+'">'+esc(x.coa+' '+x.desc)+'</option>';}).join('');
+  let h='<div style="border:1px solid var(--none);border-radius:6px;padding:8px;margin:8px 0">';
+  h+='<div><b>Artikel payment belum di-mapping ('+items.length+')</b></div>';
+  h+='<div class="mini" style="margin-bottom:6px">Pilih akun COA lalu tambahkan ke sheet mapping. Sesudah semua ditambahkan, tekan Jalankan Recon lagi.</div>';
+  items.forEach(function(x,i){
+    const id='mp_'+u+'_'+i;
+    h+='<div class="fileRow" id="'+id+'" style="flex-wrap:wrap">'+
+      '<span style="min-width:200px">#'+x.no+' '+esc(x.name)+' &middot; '+fmt(x.total)+'</span>';
+    if(RO()){h+='<span class="mini">Periode ditutup</span></div>';return;}
+    h+='<select id="'+id+'_coa">'+optHtml+'</select>'+
+      '<label class="mini" style="width:auto;font-weight:400">batas hari <input id="'+id+'_thr" type="number" min="0" max="365" value="7" style="width:56px"></label>'+
+      '<button class="mBtn" onclick="addMapping(\''+u+'\','+i+')">Tambah ke mapping</button></div>';
+  });
+  return h+'</div>';
+}
+async function addMapping(u,i){
+  const x=((S.mapPending||{})[u]||[])[i];if(!x)return;
+  const id='mp_'+u+'_'+i;
+  const coa=(document.getElementById(id+'_coa')||{}).value||'';
+  const thrS=(document.getElementById(id+'_thr')||{}).value;
+  if(!coa){toast('Pilih akun COA dulu');return;}
+  const opt=mapCoaOptions(u).find(function(o){return o.coa===coa;});
+  const thr=thrS===''?'':Number(thrS);
+  const r=await apiOk({action:'addMapping',unit:u,tenderNo:x.no,tenderName:x.name,coa:coa,coaDesc:opt?opt.desc:'',thr:thr},'Tambah mapping');
+  if(!r)return;
+  S.state.map.push({unit:u,no:x.no,coa:coa,desc:opt?opt.desc:'',thr:thr===''?null:thr,rt:'TB_MATCH'});
+  const row=document.getElementById(id);
+  if(row)row.innerHTML='<span>#'+x.no+' '+esc(x.name)+' &rarr; '+esc(coa)+' <span class="badge bOK">DITAMBAHKAN</span></span>';
+  toast('Mapping #'+x.no+' ditambahkan. Jalankan Recon lagi.');
 }
 
 /* ============ AR-4 ============ */
