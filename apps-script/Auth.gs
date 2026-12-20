@@ -357,3 +357,34 @@ function authBenchmark() {
   authHash_('contoh-password', authSalt_(), AUTH.ITER);
   Logger.log(AUTH.ITER + ' putaran: ' + (Date.now() - t) + ' ms');
 }
+
+/** SEKALI SAJA: salin user dari tab Users ke Auth_Users dengan password sementara acak.
+ *  Hasilnya (username : password) muncul di Log. Bagikan ke masing-masing; wajib ganti saat login pertama. */
+function authImportFromUsers() {
+  var src = authSS_().getSheetByName('Users').getDataRange().getValues();
+  var sh = authSheet_(AUTH.USERS_SHEET, AUTH_USER_HEADERS);
+  var have = {};
+  sh.getDataRange().getValues().slice(1).forEach(function (r) { have[String(r[0]).trim().toLowerCase()] = 1; });
+  var rows = [], list = [], skip = [];
+  for (var i = 1; i < src.length; i++) {
+    var name = String(src[i][0] || '').trim();
+    if (!name) continue;
+    var active = src[i][4] === true || String(src[i][4]).toUpperCase() === 'TRUE';
+    var username = name.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    if (!username || have[username]) { skip.push(name); continue; }
+    have[username] = 1;
+    var pw = active ? authTempPw_() : '';
+    rows.push([username, name, String(src[i][1] || '').trim().toUpperCase(), active, false, '', 0, '', pw, '']);
+    if (active) list.push(username + ' : ' + pw);
+  }
+  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, AUTH_USER_HEADERS.length).setValues(rows);
+  authSetPasswordsFromSheet();
+  Logger.log('Password sementara:\n' + list.join('\n'));
+  if (skip.length) Logger.log('Dilewati (sudah ada / nama kosong): ' + skip.join(', '));
+}
+function authTempPw_() {
+  var c = 'abcdefghjkmnpqrstuvwxyz23456789', s = '';
+  var b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Date.now());
+  for (var i = 0; i < 10; i++) s += c.charAt(((b[i] + 256) % 256) % c.length);
+  return s;
+}

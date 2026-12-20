@@ -31,6 +31,9 @@ Jika proyek Apps Script menempel di spreadsheet data, lewati. Jika berdiri sendi
 Jalankan `authSetupSheets` sekali (setujui izin). Muncul tab `Auth_Users` dan `Auth_Sessions`.
 
 ## 6. Isi user dan password pertama
+**Cara cepat:** jalankan `authImportFromUsers`. User aktif dari tab `Users` disalin ke `Auth_Users` (username = nama huruf kecil tanpa spasi, display_name = nama lama persis), diberi password sementara acak, dan daftar `username : password` muncul di **Log**. Bagikan ke masing-masing; semua wajib ganti password saat login pertama. Jangan hapus tab `Users` (getState masih membacanya); cukup kosongkan kolom PIN_Hash setelah semua lancar.
+
+**Cara manual:**
 Di `Auth_Users`, satu baris per orang:
 
 | kolom | isi |
