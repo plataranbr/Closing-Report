@@ -943,6 +943,10 @@ function renderBank(){
   const p=sel(),R=(S.bank||{})[p];
   let h='<div class="mSub">Saldo akun bank di TB yang sudah di-upload per unit dibandingkan dengan saldo akhir bulan di RK Treasury, per rekening. '+
         'Yang tampil hanya selisih (TB dikurangi RK) dan statusnya.</div>';
+  h+='<div class="fileRow" style="margin-bottom:12px"><label>TB ALL UNIT (Excel BK)</label>'+
+     (RO()?'<span class="mini">Periode ditutup, upload dikunci.</span>':
+     '<input type="file" id="tbAllIn" accept=".xlsx,.xlsm,.xls" onchange="uploadTbAll(this)">')+
+     '<span class="fname" id="tbAllMsg">Satu file untuk semua unit; menggantikan TB per unit periode '+esc(p)+' (AR-1, IA-1, IA-3 ikut memakainya).</span></div>';
   h+='<button class="mBtn" id="bankBtn" onclick="runBank()">'+(R?'Hitung ulang':'Hitung rekon bank')+'</button> '+
      '<span class="mini" id="bankMsg">'+(R?'Dihitung '+esc(R._at||'')+(R.rk&&R.rk.updated?' · RK diperbarui '+esc(R.rk.updated):''):'')+'</span>';
   if(R){
@@ -984,6 +988,95 @@ async function runBank(){
   const d=new Date();r._at=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
   S.bank=S.bank||{};S.bank[p]=r;
   if(S.section==='BANK'&&sel()===p)renderBank();
+}
+/* ===== UPLOAD TB ALL UNIT: file Excel BK, satu sheet per unit, kolom sama dengan TB VHP ===== */
+const TB_SHEET_ALIAS={SMS:'TSMS',PIM:'TPIM',SMB:'TSMB',BXC:'TBXC',SUMABA:'TSUMABA',PKR:'PKJ'};
+const TB_MON={JAN:1,JANUARI:1,JANUARY:1,FEB:2,FEBRUARI:2,FEBRUARY:2,MAR:3,MARET:3,MARCH:3,APR:4,APRIL:4,MEI:5,MAY:5,JUN:6,JUNI:6,JUNE:6,JUL:7,JULI:7,JULY:7,
+  AUG:8,AGU:8,AGT:8,AGUSTUS:8,AUGUST:8,SEP:9,SEPT:9,SEPTEMBER:9,OCT:10,OKT:10,OKTOBER:10,OCTOBER:10,NOV:11,NOVEMBER:11,DES:12,DEC:12,DESEMBER:12,DECEMBER:12};
+function tbCell(v){ if(typeof v==='number')return v; if(v==null||v==='')return 0; const n=num(v); return isNaN(n)?0:n; }
+/* Satu sheet TB: cari baris header 'Account No', ambil kolom menurut namanya. null kalau bukan sheet TB. */
+function parseTBSheet(ws){
+  const rows=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});
+  let hi=-1;
+  for(let i=0;i<Math.min(rows.length,15);i++){ if((rows[i]||[]).some(function(c){return String(c).trim().toUpperCase()==='ACCOUNT NO';})){hi=i;break;} }
+  if(hi<0)return null;
+  const col={};(rows[hi]||[]).forEach(function(c,i){col[String(c).trim().toUpperCase()]=i;});
+  const need=['ACCOUNT NO','DESCRIPTION','BEGINNING BALANCE','TOTAL DEBIT','TOTAL CREDIT','ENDING BALANCE'];
+  if(need.some(function(k){return col[k]==null;}))return null; // misal sheet log yang juga punya kolom Account No
+  const acc={};
+  for(let i=hi+1;i<rows.length;i++){
+    const r=rows[i]||[];const no=String(r[col['ACCOUNT NO']]).trim();
+    if(!/^\d{4}-\d{3,6}$/.test(no))continue;
+    acc[no]={name:String(r[col['DESCRIPTION']]||'').trim(),beg:tbCell(r[col['BEGINNING BALANCE']]),dr:tbCell(r[col['TOTAL DEBIT']]),
+             cr:tbCell(r[col['TOTAL CREDIT']]),end:tbCell(r[col['ENDING BALANCE']])};
+  }
+  return acc;
+}
+function parseTBAll(wb){
+  const known=units(),got={},skipped=[],bad=[];
+  wb.SheetNames.forEach(function(sn){
+    let acc;
+    try{acc=parseTBSheet(wb.Sheets[sn]);}catch(e){bad.push(sn.trim()+': '+e.message);return;}
+    if(!acc)return; // bukan sheet TB (log, parameter)
+    const nm=sn.trim().toUpperCase(),u=TB_SHEET_ALIAS[nm]||nm;
+    if(known.indexOf(u)<0){skipped.push(sn.trim());return;}
+    if(!Object.keys(acc).length){bad.push(sn.trim()+': tidak ada baris akun');return;}
+    if(got[u]){bad.push(sn.trim()+': unit '+u+' sudah diambil dari sheet '+got[u].sheet);return;}
+    got[u]={accounts:acc,sheet:sn.trim()};
+  });
+  return {got:got,skipped:skipped,bad:bad};
+}
+/* Periode dari nama file, misal "11. TB ALL UNIT NOV 2026 0.2.xlsm" -> 2026-11. null kalau tidak terbaca. */
+function tbFilePeriod(fname){
+  const t=String(fname).toUpperCase().replace(/[^A-Z0-9]+/g,' ');
+  const y=t.match(/\b(20\d{2})\b/);let m=null;
+  t.split(' ').some(function(w){if(TB_MON[w]){m=TB_MON[w];return true;}return false;});
+  return (y&&m)?y[1]+'-'+('0'+m).slice(-2):null;
+}
+async function uploadTbAll(inp){
+  const f=inp.files[0];if(!f)return;
+  const p=sel(),msg=document.getElementById('tbAllMsg');
+  const say=function(h){const e=document.getElementById('tbAllMsg');if(e)e.innerHTML=h;};
+  if(RO()){toast('Periode sudah ditutup — upload dikunci');inp.value='';return;}
+  let res;
+  try{
+    const buf=await f.arrayBuffer();
+    res=parseTBAll(XLSX.read(new Uint8Array(buf),{type:'array'}));
+  }catch(e){say('<span style="color:var(--none)">File tidak bisa dibaca: '+esc(e.message)+'</span>');inp.value='';return;}
+  const us=Object.keys(res.got).sort();
+  if(!us.length){say('<span style="color:var(--none)">Tidak ada sheet unit yang terbaca'+(res.bad.length?' ('+esc(res.bad.join('; '))+')':'')+'.</span>');inp.value='';return;}
+  const fp=tbFilePeriod(f.name);
+  const had=us.filter(function(u){return (S.files[u]&&S.files[u].tb)||(((S.state.filesMeta||{})[u]||{}).tb);});
+  let q='Upload TB ALL UNIT untuk periode '+p+':\n'+us.length+' unit: '+us.join(', ')+'.';
+  if(had.length)q+='\n\nTB yang sudah ada akan DIGANTI untuk '+had.length+' unit: '+had.join(', ')+'.';
+  if(res.skipped.length)q+='\n\nSheet dilewati (bukan unit Closing): '+res.skipped.join(', ')+'.';
+  if(res.bad.length)q+='\n\nSheet bermasalah, tidak di-upload: '+res.bad.join('; ')+'.';
+  if(fp&&fp!==p)q='PERHATIAN: nama file menunjukkan periode '+fp+', tapi periode yang dipilih '+p+'.\n\n'+q;
+  q+='\n\nLanjut?';
+  if(!confirm(q)){say('Dibatalkan, tidak ada yang diubah.');inp.value='';return;}
+  inp.disabled=true;
+  const ok=[],fail=[];
+  for(let i=0;i<us.length;i++){
+    const u=us[i],g=res.got[u];
+    say('Menyimpan '+(i+1)+'/'+us.length+' ('+esc(u)+')...');
+    const fname=f.name+' ['+g.sheet+']';
+    try{
+      const r=await api({action:'saveFileData',period:p,unit:u,kind:'tb',fname:fname,payload:JSON.stringify({accounts:g.accounts})});
+      if(!r||!r.ok)throw new Error((r&&r.err)||'gagal');
+      if(sel()===p){
+        S.files[u]=S.files[u]||{};S.files[u].tb={accounts:g.accounts,fname:fname,uploader:S.name,at:'baru saja'};
+        S.state.filesMeta=S.state.filesMeta||{};S.state.filesMeta[u]=S.state.filesMeta[u]||{};
+        S.state.filesMeta[u].tb={fname:fname,uploader:S.name,at:'baru saja',hasPayload:true};
+      }
+      ok.push(u);
+    }catch(e){fail.push(u+' ('+e.message+')');}
+  }
+  inp.disabled=false;inp.value='';
+  if(S.bank)delete S.bank[p];
+  const out='TB tersimpan untuk '+ok.length+' unit'+(ok.length?': '+esc(ok.join(', ')):'')+'.'+
+    (fail.length?' <b style="color:var(--none)">Gagal: '+esc(fail.join('; '))+'. Upload ulang file yang sama untuk mencoba lagi.</b>':'')+
+    (res.skipped.length?' Dilewati: '+esc(res.skipped.join(', '))+'.':'');
+  if(S.section==='BANK'&&sel()===p){renderBank();say(out);}else toast(out.replace(/<[^>]+>/g,''));
 }
 function renderStatusAll(){
   const secs=[...new Set(S.state.master.map(t=>t[1]))];
