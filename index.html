@@ -503,10 +503,11 @@ function flaggedNoNote(u,t){ return detOf(u,t).filter(d=>d.flag&&d.flag!=='OK'&&
 const STRICT_ZERO={'AR-1':1};
 function openVariance(u,t){ return STRICT_ZERO[t]?detOf(u,t).filter(d=>d.flag&&d.flag!=='OK').length:0; }
 
-const SECLBL={AR:'Account Receivable',IA:'Income Audit',STATUS:'Status'};
-const SECDOT={AR:'#4C7BE0',IA:'#C9A227',STATUS:'#2E7D52'};
+const SECLBL={AR:'Account Receivable',IA:'Income Audit',BANK:'Rekon Bank',STATUS:'Status'};
+const SECDOT={AR:'#4C7BE0',IA:'#C9A227',BANK:'#D9822B',STATUS:'#2E7D52'};
 function renderChips(){
   const secs=[...new Set(S.state.master.map(t=>t[1]))];
+  secs.push('BANK');
   if(hasRole('ADMIN'))secs.push('STATUS');
   document.getElementById('secNav').innerHTML=secs.map(s=>
     '<button class="nav-item '+(s===S.section?'active':'')+'" onclick="S.section=\''+s+'\';renderChips();renderMatrix();toggleSb(false)">'+
@@ -549,6 +550,7 @@ function restoreUnit(u,st){
 /* Gambar ulang SATU unit tanpa menggeser layar. */
 function rerenderUnit(u){
   const det=document.querySelector('details.unit[data-u="'+u+'"]');
+  if(S.section==='BANK')return;
   if(!det||S.section==='STATUS'){renderMatrix();return;}
   const y=window.scrollY;
   det.querySelector('summary').innerHTML=unitSummaryInner(u);
@@ -561,6 +563,7 @@ function renderMatrix(){
   const rk=S.section+'|'+sel();
   const same=S._rk===rk; S._rk=rk;
   if(S.section==='STATUS'){renderStatusAll();if(same)window.scrollTo(0,y);return;}
+  if(S.section==='BANK'){renderBank();if(same)window.scrollTo(0,y);return;}
   const us=units(),ts=tasks();
   /* pertahankan isi unit yang sedang terbuka (hanya bila section & periode sama) */
   const kept={};
@@ -932,6 +935,55 @@ async function saveNotes(u,taskId){
   qPush('Simpan catatan '+u+' '+taskId,[{body:{action:'noteDetailBatch',period:sel(),unit:u,items:items},
     local:{k:'notes',u:u,items:items}}]);
   toast(items.length+' catatan tersimpan');
+}
+/* ===== REKON BANK: TB vs RK Treasury per rekening. Server hanya mengirim selisih + status, tidak ada saldo. ===== */
+const BANK_ORD={'BELUM SAMA':0,'TIDAK ADA DI RK':1,'TIDAK ADA DI TB':2,'RK BELUM LENGKAP':3,'TB BELUM DI-UPLOAD':4,'SAMA':5};
+const BANK_CLS={'SAMA':'bOK','BELUM SAMA':'bBAD','TIDAK ADA DI RK':'bBAD','TIDAK ADA DI TB':'bBAD','RK BELUM LENGKAP':'bWARN','TB BELUM DI-UPLOAD':'bWARN'};
+function renderBank(){
+  const p=sel(),R=(S.bank||{})[p];
+  let h='<div class="mSub">Saldo akun bank di TB yang sudah di-upload per unit dibandingkan dengan saldo akhir bulan di RK Treasury, per rekening. '+
+        'Yang tampil hanya selisih (TB dikurangi RK) dan statusnya.</div>';
+  h+='<button class="mBtn" id="bankBtn" onclick="runBank()">'+(R?'Hitung ulang':'Hitung rekon bank')+'</button> '+
+     '<span class="mini" id="bankMsg">'+(R?'Dihitung '+esc(R._at||'')+(R.rk&&R.rk.updated?' · RK diperbarui '+esc(R.rk.updated):''):'')+'</span>';
+  if(R){
+    const sm=R.summary||{};
+    h+='<div style="margin:12px 0;display:flex;flex-wrap:wrap;gap:6px">'+Object.keys(BANK_ORD).filter(function(k){return sm[k];})
+       .map(function(k){return '<span class="badge '+BANK_CLS[k]+'">'+esc(k)+': '+sm[k]+'</span>';}).join('')+'</div>';
+    if(R.rk&&!R.rk.final)h+='<div class="mini" style="margin-bottom:8px">RK bulan ini belum sampai akhir bulan, jadi selisihnya masih sementara.</div>';
+    const byU={};(R.lines||[]).forEach(function(l){(byU[l.unit]=byU[l.unit]||[]).push(l);});
+    h+='<div style="overflow-x:auto"><table class="daytbl"><tr><th>Unit</th><th>Bank</th><th>Rekening</th><th>Akun TB</th><th class="rt">Selisih</th><th>Status</th><th>Keterangan</th></tr>';
+    Object.keys(byU).sort().forEach(function(u){
+      const L=byU[u].slice().sort(function(a,b){return (BANK_ORD[a.status]-BANK_ORD[b.status])||String(a.bank).localeCompare(b.bank);});
+      const bad=L.filter(function(l){return l.status!=='SAMA';}).length;
+      h+='<tr class="grprow"><td colspan="7"><b>'+esc(u)+'</b> <span class="mini">'+(bad?bad+' perlu dicek':'semua sama')+
+         (R.tbAt&&R.tbAt[u]?' · TB di-upload '+esc(R.tbAt[u]):'')+'</span></td></tr>';
+      L.forEach(function(l){
+        h+='<tr><td></td><td>'+esc(l.bank)+'</td><td>'+esc(l.rek||'-')+'</td><td>'+(l.coa?esc(l.coa)+' <span class="mini">'+esc(l.name)+'</span>':'-')+'</td>'+
+           '<td class="rt">'+(l.selisih==null?'-':fmt(l.selisih))+'</td>'+
+           '<td><span class="badge '+(BANK_CLS[l.status]||'bWARN')+'">'+esc(l.status)+'</span></td><td class="mini">'+esc(l.ket)+'</td></tr>';
+      });
+    });
+    h+='</table></div>';
+  }
+  document.getElementById('matrix').innerHTML=h;
+}
+async function runBank(){
+  const p=sel(),btn=document.getElementById('bankBtn'),msg=document.getElementById('bankMsg');
+  if(btn)btn.disabled=true; if(msg)msg.textContent='Menghitung...';
+  let r;
+  try{r=await api({action:'rekonBank',period:p});}
+  catch(e){if(btn)btn.disabled=false;if(msg)msg.textContent=(e.message==='AUTH'||e.message==='MUST_CHANGE')?'':'Tidak bisa terhubung ke server. Coba lagi.';return;}
+  if(!r||!r.ok){
+    if(btn)btn.disabled=false;
+    const e=String(r&&r.err||'');
+    if(msg)msg.textContent=/RK_KOSONG/.test(e)?'Saldo RK bulan '+p+' belum ada di Sheet Cashflow.':
+      /RK_TAB/.test(e)?'Tab saldo RK di Sheet Cashflow belum siap: '+e.replace(/^Error:\s*/,''):
+      e==='ACTION'?'Server belum dipasang untuk rekon bank.':'Gagal: '+e;
+    return;
+  }
+  const d=new Date();r._at=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+  S.bank=S.bank||{};S.bank[p]=r;
+  if(S.section==='BANK'&&sel()===p)renderBank();
 }
 function renderStatusAll(){
   const secs=[...new Set(S.state.master.map(t=>t[1]))];
