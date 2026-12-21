@@ -269,7 +269,7 @@
       <button id="hamb" onclick="toggleSb()">&#9776;</button>
       <b id="topTitle" style="font-size:14px">AR</b>
       <select id="selPeriod" onchange="loadState()" style="margin-left:auto;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:13px"></select>
-      <span id="syncBadge" class="chip hidden" style="margin:0;cursor:default"></span>
+      <span id="syncBadge" class="chip hidden" style="position:fixed;right:16px;bottom:16px;z-index:55;margin:0;cursor:default;box-shadow:0 2px 10px rgba(20,33,61,.15)"></span>
     </div>
     <div class="wrap">
       <div class="card"><div id="matrix"></div></div>
@@ -507,23 +507,48 @@ function renderChips(){
     '<span class="ndot" style="background:'+(SECDOT[s]||'#888')+'"></span>'+(SECLBL[s]||s)+'</button>').join('');
   document.getElementById('topTitle').textContent=(SECLBL[S.section]||S.section)+' · '+sel();
 }
+function unitSummaryInner(u,ts){
+  ts=ts||tasks();
+  let done=0,warn=0;
+  const dots=ts.map(function(t){
+    const L=logOf(u,t[0]);const st=L?L[3]:'OPEN';
+    if(st==='DONE'||st==='CLEARED')done++;
+    warn+=flaggedNoNote(u,t[0]).length;
+    return '<span class="dot d'+st+'" title="'+esc(t[2])+': '+st+'"></span>';
+  }).join('');
+  return '<b>'+u+'</b><span class="prog">'+done+'/'+ts.length+'</span>'+
+    (warn?'<span class="badge bWARN">'+warn+' &#9888;</span>':'')+
+    '<span style="margin-left:auto">'+dots+'</span>';
+}
+/* Gambar ulang SATU unit tanpa menggeser layar: posisi scroll, bagian task yang terbuka,
+   hasil recon di layar, dan isian yang belum disimpan tetap seperti sebelumnya. */
+function rerenderUnit(u){
+  const det=document.querySelector('details.unit[data-u="'+u+'"]');
+  if(!det||S.section==='STATUS'){const y0=window.scrollY;renderMatrix();window.scrollTo(0,y0);return;}
+  const y=window.scrollY;
+  det.querySelector('summary').innerHTML=unitSummaryInner(u);
+  const b=document.getElementById('ub_'+u);
+  if(b&&det.open&&b.innerHTML){
+    const openRc={},keep={},vals={},notes={};
+    b.querySelectorAll('details.rc').forEach(function(d){const x=d.querySelector('.rcBody');if(x&&x.id)openRc[x.id]=d.open;});
+    ['rm_'+u,'ro_'+u].forEach(function(id){const e=document.getElementById(id);if(e)keep[id]=e.innerHTML;});
+    b.querySelectorAll('textarea[id],input[id],select[id]').forEach(function(e){if(e.type!=='file'&&e.type!=='checkbox'&&e.type!=='radio')vals[e.id]=e.value;});
+    b.querySelectorAll('.rcNote').forEach(function(e){const bx=e.closest('.rcBody');if(bx)notes[bx.id+'|'+e.dataset.key]=e.value;});
+    b.innerHTML=unitBody(u);
+    b.querySelectorAll('details.rc').forEach(function(d){const x=d.querySelector('.rcBody');if(x&&x.id in openRc)d.open=openRc[x.id];});
+    Object.keys(keep).forEach(function(id){const e=document.getElementById(id);if(e)e.innerHTML=keep[id];});
+    Object.keys(vals).forEach(function(id){const e=document.getElementById(id);if(e&&e.type!=='file')e.value=vals[id];});
+    b.querySelectorAll('.rcNote').forEach(function(e){const bx=e.closest('.rcBody');const k=bx?bx.id+'|'+e.dataset.key:null;if(k&&k in notes)e.value=notes[k];});
+  }
+  window.scrollTo(0,y);
+}
 function renderMatrix(){
   if(S.section==='STATUS'){renderStatusAll();return;}
   const us=units(),ts=tasks();
   let h='';
   us.forEach(function(u){
-    let done=0,warn=0;
-    const dots=ts.map(function(t){
-      const L=logOf(u,t[0]);const st=L?L[3]:'OPEN';
-      if(st==='DONE'||st==='CLEARED')done++;
-      warn+=flaggedNoNote(u,t[0]).length;
-      return '<span class="dot d'+st+'" title="'+esc(t[2])+': '+st+'"></span>';
-    }).join('');
     const open=!!S.openUnits[S.section+'|'+u];
-    h+='<details class="unit" data-u="'+u+'"'+(open?' open':'')+' ontoggle="unitToggled(this)"><summary><b>'+u+'</b>'+
-       '<span class="prog">'+done+'/'+ts.length+'</span>'+
-       (warn?'<span class="badge bWARN">'+warn+' &#9888;</span>':'')+
-       '<span style="margin-left:auto">'+dots+'</span></summary>'+
+    h+='<details class="unit" data-u="'+u+'"'+(open?' open':'')+' ontoggle="unitToggled(this)"><summary>'+unitSummaryInner(u,ts)+'</summary>'+
        '<div class="uBody" id="ub_'+u+'">'+(open?unitBody(u):'')+'</div></details>';
   });
   document.getElementById('matrix').innerHTML=h;
@@ -787,10 +812,10 @@ function qApplyLocal(loc,period){
 }
 /* setelah getState: pasang lagi perubahan yang masih di antrian supaya layar tidak mundur */
 function qReplay(){qLoad().forEach(function(it){it.steps.slice(it.i||0).forEach(function(st){qApplyLocal(st.local,st.body.period);});});}
-function qRerender(){if(!S.state)return;renderChips();renderMatrix();}
+function qRerender(u){if(!S.state)return;if(u)rerenderUnit(u);else{renderChips();renderMatrix();}}
 function qPush(label,steps){
   steps.forEach(function(st){qApplyLocal(st.local,st.body.period);});
-  qRerender();
+  qRerender(steps[0]&&steps[0].local&&steps[0].local.u);
   const q=qLoad();
   q.push({id:Date.now()+'-'+Math.random().toString(36).slice(2,8),label:label,steps:steps,i:0});
   qSave(q);qFlush();
