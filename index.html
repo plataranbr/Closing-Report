@@ -215,6 +215,10 @@
   textarea,.bankRow input,.csRow input{border-color:var(--line);border-radius:12px}
   .delBtn{color:var(--coral-t)}
   #toast{background:var(--navy);color:var(--panel);border-radius:16px;font-weight:500;box-shadow:none}
+  /* tanda simpan / peringatan antrian */
+  #syncBadge{position:fixed;right:16px;bottom:16px;z-index:55;margin:0;cursor:default;box-shadow:0 2px 10px rgba(20,33,61,.15);max-width:440px}
+  #syncBadge.warn{background:var(--coral-bg,#FFE3DE);color:var(--coral-t,#B4472F);font-weight:600;padding:10px 14px;border-radius:14px;line-height:1.35}
+  @media(max-width:820px){#syncBadge{left:12px;right:12px;bottom:12px;max-width:none;text-align:center}}
 </style>
 </head>
 <body>
@@ -260,7 +264,7 @@
       Signed in as <b id="whoami" style="color:#fff">—</b>
       <button class="hidden" id="btnClose" onclick="doClosePeriod()">Tutup Periode</button>
       <button onclick="showPwCard(false)">Ganti password</button>
-      <button onclick="logout()">Keluar</button>
+      <button onclick="doLogout()">Keluar</button>
     </div>
   </aside>
   <div id="backdrop" onclick="toggleSb(false)"></div>
@@ -269,7 +273,7 @@
       <button id="hamb" onclick="toggleSb()">&#9776;</button>
       <b id="topTitle" style="font-size:14px">AR</b>
       <select id="selPeriod" onchange="loadState()" style="margin-left:auto;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:13px"></select>
-      <span id="syncBadge" class="chip hidden" style="position:fixed;right:16px;bottom:16px;z-index:55;margin:0;cursor:default;box-shadow:0 2px 10px rgba(20,33,61,.15)"></span>
+      <span id="syncBadge" class="chip hidden" role="status" aria-live="polite"></span>
     </div>
     <div class="wrap">
       <div class="card"><div id="matrix"></div></div>
@@ -447,7 +451,9 @@ function enterApp(){
   document.getElementById('shell').classList.remove('hidden');
   document.getElementById('whoami').textContent=S.name+' ('+myRoles().join(', ')+')';
   if(hasRole('ADMIN'))document.getElementById('btnClose').classList.remove('hidden');
-  fillPeriods(); loadState(); qFlush();
+  fillPeriods(); loadState();
+  if(qCount())toast(qCount()+' perubahan dari sesi sebelumnya sedang dikirim ke Sheet');
+  qFlush();
 }
 function fillPeriods(){
   const sel=document.getElementById('selPeriod');sel.innerHTML='';
@@ -838,10 +844,25 @@ function qPush(label,steps){
 }
 function qBadge(){
   const el=document.getElementById('syncBadge');if(!el)return;
-  const n=qLoad().reduce(function(a,it){return a+it.steps.length-(it.i||0);},0);
+  const n=qCount();
   clearTimeout(QDONE_T);
-  if(n){el.classList.remove('hidden');el.className='chip'+(QFAIL?' bWARN':'');el.textContent=QFAIL?('Belum terkirim: '+n+' \u00b7 mencoba lagi'):('Menyimpan '+n+'\u2026');}
+  if(n){el.className='chip warn';el.textContent=QFAIL?('\u26a0 '+n+' perubahan BELUM tersimpan ke Sheet (koneksi bermasalah, mencoba lagi). Jangan tutup halaman ini.'):('\u26a0 Menyimpan '+n+' perubahan ke Sheet\u2026 Jangan tutup halaman ini.');}
   else if(!el.classList.contains('hidden')){el.className='chip';el.textContent='Semua tersimpan \u2713';QDONE_T=setTimeout(function(){el.classList.add('hidden');},2500);}
+}
+function qCount(){return qLoad().reduce(function(a,it){return a+it.steps.length-(it.i||0);},0);}
+/* kirim antrian sampai habis atau sampai batas waktu; hasilnya = sisa yang belum terkirim */
+async function qDrain(ms){
+  const end=Date.now()+ms;QFAIL=0;
+  while(qCount()&&Date.now()<end){await qFlush();if(qCount())await new Promise(function(r){setTimeout(r,1500);});}
+  return qCount();
+}
+async function doLogout(){
+  if(qCount()){
+    toast('Menyimpan perubahan dulu\u2026');
+    const left=await qDrain(10000);
+    if(left&&!confirm('Masih ada '+left+' perubahan yang belum tersimpan ke Sheet.\nPerubahan ini tetap disimpan di perangkat ini dan baru terkirim saat Anda login lagi DI PERANGKAT INI.\n\nTetap keluar?'))return;
+  }
+  logout();
 }
 async function qFlush(){
   if(QBUSY||!S.token)return;QBUSY=true;clearTimeout(QTIMER);
@@ -868,7 +889,13 @@ async function qFlush(){
   }finally{QBUSY=false;qBadge();}
 }
 window.addEventListener('online',function(){QFAIL=0;qFlush();});
-window.addEventListener('beforeunload',function(e){if(!window.__leaving&&qLoad().length){e.preventDefault();e.returnValue='';}});
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState==='hidden')qFlush();
+  else if(S.token&&qCount()){toast(qCount()+' perubahan belum tersimpan ke Sheet, sedang dikirim');QFAIL=0;qFlush();}
+});
+/* peringatan saat tab/browser ditutup atau halaman di-refresh selagi masih ada antrian.
+   Teks dialog ditentukan browser; di HP dialog ini sering tidak muncul, jadi banner di bawah layar tetap tampil selama ada antrian. */
+window.addEventListener('beforeunload',function(e){if(!window.__leaving&&qCount()){e.preventDefault();e.returnValue='Masih ada perubahan yang belum tersimpan ke Sheet.';return e.returnValue;}});
 async function apiOk(body,label){
   let r;
   try{ r=await api(body); }
@@ -1495,7 +1522,22 @@ async function approveAR4(u){
 
 async function doClosePeriod(){
   const p=sel();
-  if(!confirm('Tutup periode '+p+'?\n• Log & detail pindah ke Archive\n• Payload file diarsipkan ke spreadsheet arsip\n• Periode jadi read-only (bisa dibuka lagi oleh ADMIN)'))return;
+  /* 1) perubahan di perangkat ini harus sudah sampai ke Sheet dulu */
+  if(qCount()){
+    toast('Menunggu perubahan tersimpan ke Sheet\u2026');
+    const left=await qDrain(20000);
+    if(left){alert('Masih ada '+left+' perubahan Anda yang belum tersimpan ke Sheet.\nTutup Periode dibatalkan. Periksa koneksi, tunggu tanda "Semua tersimpan", lalu coba lagi.');return;}
+  }
+  /* 2) baca ulang data terbaru dari Sheet, lalu tunjukkan task yang belum selesai */
+  await loadState();
+  if(sel()!==p)return;
+  const open=[];
+  units().forEach(function(u){S.state.master.forEach(function(t){
+    const L=logOf(u,t[0]);const st=L?L[3]:'OPEN';
+    if(st!=='DONE'&&st!=='CLEARED')open.push(u+' '+t[0]+' ('+st.replace('_',' ')+')');
+  });});
+  const info=open.length?('\n\nBelum DONE/CLEARED di Sheet: '+open.length+' task, misalnya:\n'+open.slice(0,8).join('\n')+(open.length>8?'\n\u2026':'')):'\n\nSemua task sudah DONE/CLEARED di Sheet.';
+  if(!confirm('Tutup periode '+p+'?\n\u2022 Log & detail pindah ke Archive\n\u2022 Payload file diarsipkan ke spreadsheet arsip\n\u2022 Periode jadi read-only (bisa dibuka lagi oleh ADMIN)\n\u2022 Perubahan user lain yang belum terkirim akan ditolak setelah periode ditutup'+info))return;
   const r=await api({action:'closePeriod',period:p});
   if(!r.ok){toast('Gagal: '+(r.err||''));return;}
   toast('Periode ditutup · '+(r.archived||0)+' file part diarsipkan');
