@@ -269,6 +269,7 @@
       <button id="hamb" onclick="toggleSb()">&#9776;</button>
       <b id="topTitle" style="font-size:14px">AR</b>
       <select id="selPeriod" onchange="loadState()" style="margin-left:auto;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:13px"></select>
+      <span id="syncBadge" class="chip hidden" style="margin:0;cursor:default"></span>
     </div>
     <div class="wrap">
       <div class="card"><div id="matrix"></div></div>
@@ -434,6 +435,7 @@ async function doChangePw(){
 }
 function logout(){
   const t=S.token;
+  window.__leaving=true;
   clearSavedAuth();
   const done=function(){location.reload();};
   if(!t){done();return;}
@@ -445,7 +447,7 @@ function enterApp(){
   document.getElementById('shell').classList.remove('hidden');
   document.getElementById('whoami').textContent=S.name+' ('+myRoles().join(', ')+')';
   if(hasRole('ADMIN'))document.getElementById('btnClose').classList.remove('hidden');
-  fillPeriods(); loadState();
+  fillPeriods(); loadState(); qFlush();
 }
 function fillPeriods(){
   const sel=document.getElementById('selPeriod');sel.innerHTML='';
@@ -463,7 +465,7 @@ async function loadState(){
   const period=document.getElementById('selPeriod').value;
   if(S.lastPeriod!==period){ S.files={}; S.hydrated={}; S.lastPeriod=period; }
   const d=await api({action:'getState',period:period,withDetail:true});
-  S.state=d; mergePeriods(); updateCloseBtn(); renderChips(); renderMatrix();
+  S.state=d; qReplay(); mergePeriods(); updateCloseBtn(); renderChips(); renderMatrix();
   Object.keys(S.openUnits).forEach(function(k){ if(k.indexOf(S.section+'|')===0) hydrateUnit(k.split('|')[1]); });
 }
 /* dropdown periode: 3 bulan terakhir + semua periode yg dikenal server (Periods tab) */
@@ -757,6 +759,75 @@ function statusCtl(u,taskId,st,needN,strictN){
 }
 /* panggil server dan anggap berhasil HANYA jika server menjawab ok:true.
    Gagal (ditolak server, periode closed, koneksi putus) -> toast pesan gagal, return null. */
+/* ===== SIMPAN CEPAT =====
+   Approve, ubah status (termasuk Kirim ke BK), catatan, dan alokasi AR-4:
+   layar langsung berubah, lalu dikirim ke server di belakang lewat antrian yang disimpan di perangkat ini.
+   - Gagal jaringan: dicoba lagi otomatis; antrian tetap ada walau tab ditutup, terkirim saat halaman dibuka lagi.
+   - Ditolak server (mis. periode ditutup, akses kurang): perubahan dibatalkan, layar dimuat ulang, muncul pesan. */
+let QBUSY=false,QFAIL=0,QTIMER=null,QDONE_T=null;
+function qKey(){return 'cc_queue_'+String(S.name||'').toUpperCase();}
+function qLoad(){try{return JSON.parse(localStorage.getItem(qKey())||'[]');}catch(e){return [];}}
+function qSave(q){if(q.length)localStorage.setItem(qKey(),JSON.stringify(q));else localStorage.removeItem(qKey());qBadge();}
+function nowStr(){const d=new Date(),z=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate())+' '+z(d.getHours())+':'+z(d.getMinutes())+':'+z(d.getSeconds());}
+function qApplyLocal(loc,period){
+  if(!S.state||!loc)return;
+  if(period&&period!==sel())return;
+  const ts=nowStr();
+  if(loc.k==='status'){
+    const L=logOf(loc.u,loc.t);
+    if(L){L[3]=loc.st;L[7]=S.name;L[8]=ts;}
+    else S.state.log.push([sel(),loc.u,loc.t,loc.st,'','','',S.name,ts]);
+  }else if(loc.k==='notes'){
+    (loc.items||[]).forEach(function(it){
+      const d=S.state.detail.find(function(x){return x.unit===loc.u&&x.task===it.taskId&&x.key===it.key;});
+      if(d){if(it.note!=null)d.note=it.note;if(it.aging!=null)d.aging=it.aging;if(it.name)d.name=it.name;d.by=S.name;d.at=ts;}
+      else S.state.detail.push({period:sel(),unit:loc.u,task:it.taskId,key:it.key,name:it.name||'',aging:it.aging!=null?it.aging:'',tb:'',varr:'',flag:'',note:it.note||'',by:S.name,at:ts});
+    });
+  }
+}
+/* setelah getState: pasang lagi perubahan yang masih di antrian supaya layar tidak mundur */
+function qReplay(){qLoad().forEach(function(it){it.steps.slice(it.i||0).forEach(function(st){qApplyLocal(st.local,st.body.period);});});}
+function qRerender(){if(!S.state)return;renderChips();renderMatrix();}
+function qPush(label,steps){
+  steps.forEach(function(st){qApplyLocal(st.local,st.body.period);});
+  qRerender();
+  const q=qLoad();
+  q.push({id:Date.now()+'-'+Math.random().toString(36).slice(2,8),label:label,steps:steps,i:0});
+  qSave(q);qFlush();
+}
+function qBadge(){
+  const el=document.getElementById('syncBadge');if(!el)return;
+  const n=qLoad().reduce(function(a,it){return a+it.steps.length-(it.i||0);},0);
+  clearTimeout(QDONE_T);
+  if(n){el.classList.remove('hidden');el.className='chip'+(QFAIL?' bWARN':'');el.textContent=QFAIL?('Belum terkirim: '+n+' \u00b7 mencoba lagi'):('Menyimpan '+n+'\u2026');}
+  else if(!el.classList.contains('hidden')){el.className='chip';el.textContent='Semua tersimpan \u2713';QDONE_T=setTimeout(function(){el.classList.add('hidden');},2500);}
+}
+async function qFlush(){
+  if(QBUSY||!S.token)return;QBUSY=true;clearTimeout(QTIMER);
+  try{
+    for(;;){
+      const q=qLoad();if(!q.length)break;
+      const it=q[0];const st=it.steps[it.i||0];
+      if(!st){qSave(q.slice(1));continue;}
+      let r;
+      try{r=await api(Object.assign({},st.body));}
+      catch(e){
+        if(e.message==='AUTH'||e.message==='MUST_CHANGE')break; // dikirim lagi setelah login
+        QFAIL++;qBadge();QTIMER=setTimeout(qFlush,Math.min(60000,5000*QFAIL));break;
+      }
+      QFAIL=0;
+      const q2=qLoad();const cur=q2.find(function(x){return x.id===it.id;});
+      if(!r||!r.ok){
+        qSave(q2.filter(function(x){return x.id!==it.id;}));
+        toast(it.label+' GAGAL'+(r&&r.err?': '+r.err:'')+'. Perubahan dibatalkan.');
+        await loadState();continue;
+      }
+      if(cur){cur.i=(cur.i||0)+1;qSave(cur.i>=cur.steps.length?q2.filter(function(x){return x.id!==it.id;}):q2);}
+    }
+  }finally{QBUSY=false;qBadge();}
+}
+window.addEventListener('online',function(){QFAIL=0;qFlush();});
+window.addEventListener('beforeunload',function(e){if(!window.__leaving&&qLoad().length){e.preventDefault();e.returnValue='';}});
 async function apiOk(body,label){
   let r;
   try{ r=await api(body); }
@@ -768,18 +839,18 @@ async function apiOk(body,label){
   return r;
 }
 async function approveTask(u,taskId){
-  const r=await apiOk({action:'bkApprove',period:sel(),unit:u,taskId:taskId},'Approve');
-  if(!r)return;
-  toast('Approved');loadState();
+  qPush('Approve '+u+' '+taskId,[{body:{action:'bkApprove',period:sel(),unit:u,taskId:taskId},
+    local:{k:'status',u:u,t:taskId,st:taskId==='AR-4'?'CLEARED':'DONE'}}]);
+  toast('Approved');
 }
 async function setTaskStatus(u,taskId,st){
   if((st==='DONE'||st==='WAITING_BK')&&flaggedNoNote(u,taskId).length){toast('Isi catatan item berflag dulu');return;}
   if(st==='DONE'&&openVariance(u,taskId)){toast('Masih ada selisih — task ini wajib nol');return;}
   if(st==='DONE'&&taskId==='IA-3'){const v3=ia3Var(u);if(v3!=null&&Math.abs(v3)>TOL){toast('Input omset belum cocok dengan saldo TB 1110-10999');return;}}
   const L=logOf(u,taskId);
-  const r=await apiOk({action:'updateTask',period:sel(),unit:u,taskId:taskId,status:st,note:L?L[6]:''},'Ubah status '+taskId);
-  if(!r)return;
-  toast(taskId+' \u2192 '+st.replace('_',' '));await loadState();
+  qPush('Ubah status '+u+' '+taskId,[{body:{action:'updateTask',period:sel(),unit:u,taskId:taskId,status:st,note:L?L[6]:''},
+    local:{k:'status',u:u,t:taskId,st:st}}]);
+  toast(taskId+' \u2192 '+st.replace('_',' '));
 }
 async function saveNotes(u,taskId){
   const box=document.getElementById('ts_'+u+'_'+taskId);
@@ -790,9 +861,9 @@ async function saveNotes(u,taskId){
     if(v!==((old&&old.note)||''))items.push({taskId:taskId,key:el.dataset.key,note:v});
   });
   if(!items.length){toast('Tidak ada perubahan');return;}
-  const r=await api({action:'noteDetailBatch',period:sel(),unit:u,items:items});
-  if(!r.ok){toast('Gagal: '+(r.err||''));return;}
-  toast(items.length+' catatan tersimpan');await loadState();
+  qPush('Simpan catatan '+u+' '+taskId,[{body:{action:'noteDetailBatch',period:sel(),unit:u,items:items},
+    local:{k:'notes',u:u,items:items}}]);
+  toast(items.length+' catatan tersimpan');
 }
 function renderStatusAll(){
   const secs=[...new Set(S.state.master.map(t=>t[1]))];
@@ -1370,16 +1441,15 @@ async function saveAR4(u){
   if(tgt!=null&&Math.abs(tot-tgt)>TOL){
     if(!confirm('Total alokasi '+fmt(tot)+' != target '+fmt(tgt)+'. Tetap kirim?'))return;
   }
-  const r=await apiOk({action:'noteDetailBatch',period:period,unit:u,items:items},'Simpan alokasi');
-  if(!r)return;
-  const r2=await apiOk({action:'updateTask',period:period,unit:u,taskId:'AR-4',status:'WAITING_BK'},'Kirim ke BK');
-  if(!r2){loadState();return;} // alokasi tersimpan, tapi status belum WAITING BK
-  toast('Terkirim ke BK');loadState();
+  qPush('Alokasi AR-4 '+u+' ke BK',[
+    {body:{action:'noteDetailBatch',period:period,unit:u,items:items},local:{k:'notes',u:u,items:items}},
+    {body:{action:'updateTask',period:period,unit:u,taskId:'AR-4',status:'WAITING_BK'},local:{k:'status',u:u,t:'AR-4',st:'WAITING_BK'}}
+  ]);
+  toast('Terkirim ke BK');
 }
 async function approveAR4(u){
-  const r=await apiOk({action:'bkApprove',period:sel(),unit:u},'Approve AR-4');
-  if(!r)return;
-  toast('CLEARED');loadState();
+  qPush('Approve AR-4 '+u,[{body:{action:'bkApprove',period:sel(),unit:u},local:{k:'status',u:u,t:'AR-4',st:'CLEARED'}}]);
+  toast('CLEARED');
 }
 
 async function doClosePeriod(){
